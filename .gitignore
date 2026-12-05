@@ -1,0 +1,27 @@
+# .NET build & package caches
+[Bb]in/
+[Oo]bj/
+.nuget/
+.local/
+Library/
+nuget.config
+*.user
+*.suo
+*.DotSettings.user
+
+# Local private notes & design references
+UI ideas/
+UI Ideas/
+info.md
+
+# IDE folders
+.vs/
+.vscode/
+.idea/
+
+# OS temporary files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.tmp
+*.log
