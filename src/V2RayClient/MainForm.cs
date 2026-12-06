@@ -29,6 +29,11 @@ public sealed class MainForm : Form
     private bool _allowExit;
     private bool _webReady;
     private DateTime _lastPushUtc = DateTime.MinValue;
+    private string _lastPushedHealthState = "idle";
+    private readonly SemaphoreSlim _failoverLock = new(1, 1);
+    private readonly Dictionary<string, DateTime> _recentFailedNodes = new();
+    private string? _notifiedOutageNodeId;
+    private bool _reconnectedOnceForOutage;
 
     public MainForm(StateStore store, TunnelEngine engine, bool startMinimized, bool autoConnectOnLaunch)
     {
@@ -83,6 +88,9 @@ public sealed class MainForm : Form
 
         _engine.StateChanged += OnEngineStateChanged;
         _engine.NodeGeoResolved += _ => _store.Save();
+        _engine.TunnelHealthFailed += (node, failures) => _ = HandleTunnelUnreachableAsync(node, failures, manualRetry: false);
+        _engine.TunnelHealthRestored += OnTunnelHealthRestored;
+        _engine.UnexpectedCoreExit += crashedNode => _ = HandleUnexpectedCoreExitAsync(crashedNode);
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
 
@@ -235,7 +243,13 @@ public sealed class MainForm : Form
                 return BuildFullSnapshot();
 
             case "toggleConnect":
+                _notifiedOutageNodeId = null;
+                _reconnectedOnceForOutage = false;
+                _recentFailedNodes.Clear();
                 return await ToggleConnectionAsync();
+
+            case "retryNow":
+                return await RetryOrFailoverNowAsync();
 
             case "relaunchAsAdmin":
                 _store.Save();
@@ -251,6 +265,8 @@ public sealed class MainForm : Form
                 var nodeId = payload.GetProperty("nodeId").GetString();
                 var node = _store.Data.Nodes.FirstOrDefault(n => n.Id == nodeId);
                 if (node == null) throw new InvalidOperationException("Server not found.");
+                _notifiedOutageNodeId = null;
+                _reconnectedOnceForOutage = false;
                 _store.Data.Settings.SelectedNodeId = node.Id;
                 _store.Save();
 
@@ -634,6 +650,8 @@ public sealed class MainForm : Form
             node = withPing ?? GetSelectedOrFirstNode();
             if (node != null)
             {
+                _notifiedOutageNodeId = null;
+                _reconnectedOnceForOutage = false;
                 _store.Data.Settings.SelectedNodeId = node.Id;
                 _store.Save();
             }
@@ -649,20 +667,8 @@ public sealed class MainForm : Form
         var (ok, needsAdmin, error) = await _engine.StartAsync(node, _store.Data.Settings);
         if (ok)
         {
-            // Trigger initial end-to-end ping check in background
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(700);
-                if (_engine.IsConnected && _engine.ActiveNode?.Id == node.Id)
-                {
-                    var ms = await SubscriptionAndPingService.PingNodeAsync(node, _store.Data.Settings, true);
-                    if (ms > 0)
-                    {
-                        _engine.UpdateActivePing(ms);
-                        _store.Save();
-                    }
-                }
-            });
+            // Initial reachability check is handled automatically by TunnelEngine's watchdog (~1.8s after connect)
+            _store.Save();
         }
 
         return new { state = _store.Data, runtime = _engine.BuildStatusDto(), ok, needsAdmin, error };
@@ -768,11 +774,13 @@ public sealed class MainForm : Form
         if (IsDisposed) return;
 
         var now = DateTime.UtcNow;
-        // Throttle rapid telemetry pushes to ~2.5/sec while always delivering connect/disconnect transitions immediately
-        bool isTransition = !_engine.IsConnected || _engine.IsConnecting;
+        var currentHealth = _engine.HealthState;
+        // Deliver connect/disconnect and health-state transitions immediately without throttling
+        bool isTransition = !_engine.IsConnected || _engine.IsConnecting || currentHealth != _lastPushedHealthState;
         if (!isTransition && (now - _lastPushUtc).TotalMilliseconds < 400)
             return;
         _lastPushUtc = now;
+        _lastPushedHealthState = currentHealth;
 
         if (InvokeRequired)
         {
@@ -789,13 +797,18 @@ public sealed class MainForm : Form
         if (IsDisposed) return;
 
         var status = _engine.BuildStatusDto();
-        _trayStatusItem.Text = status.Connected
-            ? $"V2Ray Client • Connected ({status.ActiveNodeName})"
-            : (status.Connecting ? "V2Ray Client • Connecting..." : "V2Ray Client • Disconnected");
+        bool unreachable = status.Connected && string.Equals(status.HealthState, "unreachable", StringComparison.OrdinalIgnoreCase);
+        _trayStatusItem.Text = unreachable
+            ? $"V2Ray Client • Server Unreachable ({status.ActiveNodeName})"
+            : (status.Connected
+                ? $"V2Ray Client • Connected ({status.ActiveNodeName})"
+                : (status.Connecting ? "V2Ray Client • Connecting..." : "V2Ray Client • Disconnected"));
         _trayConnectItem.Text = status.Connected ? "Disconnect" : "Connect";
-        _trayIcon.Text = status.Connected
-            ? TruncateTrayText($"V2Ray Client: Connected - {status.ActiveNodeName}")
-            : "V2Ray Client: Disconnected";
+        _trayIcon.Text = unreachable
+            ? TruncateTrayText($"V2Ray Client: Unreachable - {status.ActiveNodeName}")
+            : (status.Connected
+                ? TruncateTrayText($"V2Ray Client: Connected - {status.ActiveNodeName}")
+                : "V2Ray Client: Disconnected");
 
         PushWebEvent("runtimeUpdated", status);
     }
@@ -822,11 +835,216 @@ public sealed class MainForm : Form
         catch { }
     }
 
+    private void OnTunnelHealthRestored(ProxyNode node, int ms)
+    {
+        _notifiedOutageNodeId = null;
+        _reconnectedOnceForOutage = false;
+        _recentFailedNodes.Remove(node.Id);
+        _store.Save();
+        PushStateAndNotify("Connection Restored", $"Tunnel to {node.Remarks} is online ({ms} ms).", ToolTipIcon.Info);
+    }
+
+    private async Task HandleUnexpectedCoreExitAsync(ProxyNode crashedNode)
+    {
+        if (_allowExit || IsDisposed) return;
+        if (!_store.Data.Settings.AutoFailover)
+        {
+            PushStateAndNotify("Tunnel Stopped", $"Proxy core stopped unexpectedly while connected to {crashedNode.Remarks}.", ToolTipIcon.Warning);
+            return;
+        }
+
+        await Task.Delay(800);
+        if (_allowExit || IsDisposed || _engine.IsConnected) return;
+
+        var (ok, _, _) = await _engine.StartAsync(crashedNode, _store.Data.Settings);
+        if (ok)
+        {
+            PushStateAndNotify("Tunnel Reconnected", $"Recovered from unexpected core stop on {crashedNode.Remarks}.", ToolTipIcon.Info);
+        }
+        else
+        {
+            await HandleTunnelUnreachableAsync(crashedNode, 2, manualRetry: false);
+        }
+    }
+
+    private async Task<object> RetryOrFailoverNowAsync()
+    {
+        var active = _engine.ActiveNode ?? GetSelectedOrFirstNode();
+        if (active == null)
+            throw new InvalidOperationException("No server configured to retry.");
+
+        if (_engine.IsConnected)
+        {
+            var probeMs = await SubscriptionAndPingService.ProbeTunnelHealthAsync(_store.Data.Settings);
+            if (probeMs > 0)
+            {
+                active.LatencyMs = probeMs;
+                _engine.UpdateActivePing(probeMs);
+                _notifiedOutageNodeId = null;
+                _reconnectedOnceForOutage = false;
+                _store.Save();
+                return new { recovered = true, latencyMs = probeMs, state = _store.Data, runtime = _engine.BuildStatusDto() };
+            }
+        }
+
+        _reconnectedOnceForOutage = false;
+        await HandleTunnelUnreachableAsync(active, 2, manualRetry: true);
+        return new { recovered = false, state = _store.Data, runtime = _engine.BuildStatusDto() };
+    }
+
+    private async Task HandleTunnelUnreachableAsync(ProxyNode failedNode, int consecutiveFailures, bool manualRetry)
+    {
+        if (!await _failoverLock.WaitAsync(0))
+            return;
+
+        try
+        {
+            if (_allowExit || IsDisposed) return;
+            if (!manualRetry && (!_engine.IsConnected || _engine.ActiveNode?.Id != failedNode.Id))
+                return;
+
+            var now = DateTime.UtcNow;
+            _recentFailedNodes[failedNode.Id] = now;
+            failedNode.LatencyMs = -1;
+            _store.Save();
+
+            if (!_store.Data.Settings.AutoFailover && !manualRetry)
+            {
+                _engine.SetHealthMessage("Server unreachable");
+                if (_notifiedOutageNodeId != failedNode.Id)
+                {
+                    _notifiedOutageNodeId = failedNode.Id;
+                    PushStateAndNotify("Server Unreachable", $"'{failedNode.Remarks}' is not responding through the tunnel.", ToolTipIcon.Warning);
+                }
+                else
+                {
+                    PushStateOnUiThread();
+                }
+                return;
+            }
+
+            // Expire cooldown entries older than 90 seconds
+            foreach (var kv in _recentFailedNodes.Where(kv => (now - kv.Value).TotalSeconds > 90).ToList())
+                _recentFailedNodes.Remove(kv.Key);
+
+            var otherNodes = _store.Data.Nodes.Where(n => n.Id != failedNode.Id).ToList();
+            if (otherNodes.Count > 0)
+            {
+                var freshCandidates = otherNodes.Where(n => !_recentFailedNodes.ContainsKey(n.Id)).ToList();
+                var pool = freshCandidates.Count > 0 ? freshCandidates : otherNodes;
+
+                await SubscriptionAndPingService.PingManyAsync(pool, _store.Data.Settings, connectedNodeId: null);
+                var nextBest = pool
+                    .Where(n => n.LatencyMs is > 0)
+                    .OrderBy(n => _recentFailedNodes.ContainsKey(n.Id) ? 1 : 0)
+                    .ThenBy(n => n.LatencyMs!.Value)
+                    .FirstOrDefault();
+
+                if (nextBest != null)
+                {
+                    _engine.AppendLog($"Failover: '{failedNode.Remarks}' unreachable -> switching to '{nextBest.Remarks}' ({nextBest.LatencyMs} ms).");
+                    _store.Data.Settings.SelectedNodeId = nextBest.Id;
+                    SortNodesIfConfigured();
+                    _store.Save();
+
+                    var (ok, _, _) = await _engine.StartAsync(nextBest, _store.Data.Settings);
+                    if (ok)
+                    {
+                        _notifiedOutageNodeId = null;
+                        _reconnectedOnceForOutage = false;
+                        PushStateAndNotify(
+                            "Switched to Backup Server",
+                            $"'{failedNode.Remarks}' was unreachable — connected to '{nextBest.Remarks}' ({nextBest.LatencyMs} ms).",
+                            ToolTipIcon.Warning);
+                        return;
+                    }
+                }
+            }
+
+            // Either single server or all candidate servers are currently unreachable (e.g. network drop)
+            if (!_reconnectedOnceForOutage || manualRetry)
+            {
+                _reconnectedOnceForOutage = true;
+                _engine.AppendLog($"Reconnecting tunnel to '{failedNode.Remarks}' while waiting for reachability...");
+                await _engine.StartAsync(failedNode, _store.Data.Settings, preserveUnreachableState: true);
+            }
+
+            var waitMsg = otherNodes.Count > 0
+                ? "All servers unreachable — retrying every " + Math.Clamp(_store.Data.Settings.HealthCheckIntervalSec, 15, 60) + "s"
+                : "Server unreachable — retrying every " + Math.Clamp(_store.Data.Settings.HealthCheckIntervalSec, 15, 60) + "s";
+            _engine.SetHealthMessage(waitMsg);
+
+            if (_notifiedOutageNodeId != failedNode.Id || manualRetry)
+            {
+                _notifiedOutageNodeId = failedNode.Id;
+                var body = otherNodes.Count > 0
+                    ? $"'{failedNode.Remarks}' and backup servers are unreachable. Will reconnect automatically."
+                    : $"'{failedNode.Remarks}' is unreachable. Will reconnect automatically when back online.";
+                PushStateAndNotify("Server Unreachable", body, ToolTipIcon.Warning);
+            }
+            else
+            {
+                PushStateOnUiThread();
+            }
+        }
+        finally
+        {
+            _failoverLock.Release();
+        }
+    }
+
+    private void PushStateOnUiThread()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(PushStateOnUiThread);
+            return;
+        }
+        PushWebEvent("stateChanged", BuildFullSnapshot());
+    }
+
+    private void PushStateAndNotify(string title, string message, ToolTipIcon icon)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => PushStateAndNotify(title, message, icon));
+            return;
+        }
+
+        UpdateTrayAndWeb();
+        PushWebEvent("stateChanged", BuildFullSnapshot());
+        PushWebEvent("notification", new { title, message, level = icon == ToolTipIcon.Info ? "info" : "warning" });
+
+        try
+        {
+            _trayIcon.ShowBalloonTip(4000, title, message, icon);
+        }
+        catch { }
+    }
+
     private async void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Suspend && _store.Data.Settings.StopOnSleep && _engine.IsConnected)
         {
             await _engine.StopAsync();
+        }
+        else if (e.Mode == PowerModes.Resume && _engine.IsConnected && _engine.ActiveNode != null)
+        {
+            await Task.Delay(2500);
+            if (_engine.IsConnected && _engine.ActiveNode != null)
+            {
+                var ms = await SubscriptionAndPingService.ProbeTunnelHealthAsync(_store.Data.Settings);
+                if (ms <= 0)
+                {
+                    await HandleTunnelUnreachableAsync(_engine.ActiveNode, 2, manualRetry: false);
+                }
+                else
+                {
+                    _engine.UpdateActivePing(ms);
+                }
+            }
         }
     }
 

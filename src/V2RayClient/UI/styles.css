@@ -681,6 +681,14 @@ html, body {
 .connect-pill.connected:hover {
   filter: brightness(1.05);
 }
+.connect-pill.unreachable {
+  background: #9a3412;
+  border-color: #f97316;
+  box-shadow: 0 2px 14px rgba(249, 115, 22, 0.28);
+}
+.connect-pill.unreachable:hover {
+  filter: brightness(1.08);
+}
 
 .ping-trigger {
   background: none;
@@ -720,6 +728,87 @@ html, body {
 .status-dot-wrap.connected .status-dot {
   background: #30d158;
   box-shadow: 0 0 8px #30d158;
+}
+.status-dot-wrap.degraded {
+  background: rgba(245, 158, 11, 0.24);
+}
+.status-dot-wrap.degraded .status-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px #f59e0b;
+}
+.status-dot-wrap.unreachable {
+  background: rgba(255, 69, 58, 0.26);
+}
+.status-dot-wrap.unreachable .status-dot {
+  background: #ff453a;
+  box-shadow: 0 0 9px #ff453a;
+}
+
+.ping-trigger.unreachable {
+  color: #fca5a5;
+}
+
+/* Server Unreachable Banner & Status */
+.unreachable-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(255, 69, 58, 0.14);
+  border: 1px solid rgba(255, 69, 58, 0.42);
+  border-radius: 13px;
+  padding: 11px 13px;
+  margin-bottom: 14px;
+}
+.unreachable-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.unreachable-banner-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #ff6961;
+}
+.unreachable-banner-sub {
+  font-size: 11.5px;
+  color: #e2b8b5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.btn-retry-now {
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 105, 97, 0.5);
+  background: rgba(255, 69, 58, 0.24);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.btn-retry-now:hover {
+  background: rgba(255, 69, 58, 0.38);
+}
+.btn-retry-now:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.status-unreachable-text {
+  color: #ff6961;
+  font-weight: 600;
+}
+.status-degraded-text {
+  color: #fbbf24;
+}
+
+.toast.warn {
+  border-color: rgba(249, 115, 22, 0.6);
 }
 
 .tab-bar {

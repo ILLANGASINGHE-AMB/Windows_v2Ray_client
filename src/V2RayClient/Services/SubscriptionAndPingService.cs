@@ -68,12 +68,9 @@ public static class SubscriptionAndPingService
 
         if (useLiveLocalProxy && !string.Equals(settings.PingMode, "tcp", StringComparison.OrdinalIgnoreCase))
         {
-            var urlDelay = await MeasureViaLocalProxyAsync(settings.MixedPort, settings.PingTestUrl, timeoutMs, ct);
-            if (urlDelay > 0)
-            {
-                node.LatencyMs = urlDelay;
-                return urlDelay;
-            }
+            var urlDelay = await ProbeTunnelHealthAsync(settings, ct);
+            node.LatencyMs = urlDelay;
+            return urlDelay;
         }
 
         var tcpDelay = await MeasureTcpLatencyAsync(node.Address, node.Port, timeoutMs, ct);
@@ -160,6 +157,34 @@ public static class SubscriptionAndPingService
             // Try next provider
         }
         return null;
+    }
+
+    /// <summary>
+    /// End-to-end tunnel reachability check through the local mixed proxy.
+    /// Tries the user's configured test URL first, then a secondary lightweight 204 endpoint
+    /// so single-CDN hiccups do not cause false "Server unreachable" alarms.
+    /// Returns latency in ms (> 0) when reachable, or -1 when the tunnel cannot reach the internet.
+    /// </summary>
+    public static async Task<int> ProbeTunnelHealthAsync(AppSettings settings, CancellationToken ct = default)
+    {
+        var timeoutMs = Math.Clamp(settings.PingTimeoutMs, 1500, 10000);
+        var primaryUrl = string.IsNullOrWhiteSpace(settings.PingTestUrl)
+            ? "https://cp.cloudflare.com/generate_204"
+            : settings.PingTestUrl.Trim();
+
+        var ms = await MeasureViaLocalProxyAsync(settings.MixedPort, primaryUrl, timeoutMs, ct);
+        if (ms > 0)
+            return ms;
+
+        const string fallbackUrl = "http://www.gstatic.com/generate_204";
+        if (!string.Equals(primaryUrl, fallbackUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            ms = await MeasureViaLocalProxyAsync(settings.MixedPort, fallbackUrl, timeoutMs, ct);
+            if (ms > 0)
+                return ms;
+        }
+
+        return -1;
     }
 
     private static async Task<int> MeasureViaLocalProxyAsync(int mixedPort, string testUrl, int timeoutMs, CancellationToken ct)

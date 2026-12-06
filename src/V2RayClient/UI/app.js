@@ -45,6 +45,8 @@
       pingMode: "auto",
       pingTestUrl: "https://cp.cloudflare.com/generate_204",
       pingTimeoutMs: 4000,
+      autoFailover: true,
+      healthCheckIntervalSec: 20,
       enableMux: false,
       enableTlsFragment: false,
       defaultAllowInsecure: false,
@@ -68,6 +70,9 @@
     uploadSpeedBps: 0,
     downloadSpeedBps: 0,
     activePingMs: null,
+    healthState: "idle",
+    consecutiveFailures: 0,
+    healthMessage: "",
     coreVersion: "1.14.7",
     coreReady: true,
     isAdmin: false,
@@ -136,14 +141,20 @@
         if (msg.event === "runtimeUpdated" && msg.data) {
           const prevConnected = runtime.connected;
           const prevConnecting = runtime.connecting;
+          const prevHealth = runtime.healthState;
           runtime = { ...runtime, ...msg.data };
           updateDockUI();
           if (currentTab === "home") {
             updateHomeLiveMetricsOnly();
-            if (prevConnected !== runtime.connected || prevConnecting !== runtime.connecting) {
+            if (prevConnected !== runtime.connected || prevConnecting !== runtime.connecting || prevHealth !== runtime.healthState) {
               renderViewport();
             }
+          } else if (currentTab === "configs" && prevHealth !== runtime.healthState) {
+            renderViewport();
           }
+        } else if (msg.event === "notification" && msg.data) {
+          const text = msg.data.title ? `${msg.data.title}: ${msg.data.message}` : msg.data.message;
+          showToast(text, 4400, msg.data.level === "warning" ? "warn" : "info");
         } else if (msg.event === "nodePingUpdated" && msg.data) {
           const n = appState.nodes.find((x) => x.id === msg.data.nodeId);
           if (n) {
@@ -224,12 +235,13 @@
   }
 
   let toastTimer = null;
-  function showToast(message) {
+  function showToast(message, durationMs = 2600, tone = "info") {
     const el = document.getElementById("toast");
     el.textContent = message;
+    el.classList.toggle("warn", tone === "warn");
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), durationMs);
   }
 
   // --- Rendering ---
@@ -248,10 +260,15 @@
   function updateDockUI() {
     const btn = document.getElementById("btnConnect");
     const lbl = document.getElementById("connectLabel");
+    const pingBtn = document.getElementById("btnTapPing");
     const pingText = document.getElementById("pingTriggerText");
     const dotWrap = document.getElementById("statusDotWrap");
 
-    btn.classList.toggle("connected", !!runtime.connected);
+    const isUnreachable = !!runtime.connected && runtime.healthState === "unreachable";
+    const isDegraded = !!runtime.connected && runtime.healthState === "degraded";
+
+    btn.classList.toggle("connected", !!runtime.connected && !isUnreachable);
+    btn.classList.toggle("unreachable", isUnreachable);
     btn.classList.toggle("connecting", !!runtime.connecting);
 
     if (runtime.connecting) {
@@ -262,9 +279,14 @@
       lbl.textContent = "Tap To Connect";
     }
 
-    dotWrap.classList.toggle("connected", !!runtime.connected);
+    dotWrap.classList.toggle("connected", !!runtime.connected && !isUnreachable && !isDegraded);
+    dotWrap.classList.toggle("degraded", isDegraded);
+    dotWrap.classList.toggle("unreachable", isUnreachable);
+    pingBtn?.classList.toggle("unreachable", isUnreachable);
 
-    if (runtime.connected && runtime.activePingMs && runtime.activePingMs > 0) {
+    if (isUnreachable) {
+      pingText.textContent = "Unreachable";
+    } else if (runtime.connected && runtime.activePingMs && runtime.activePingMs > 0) {
       pingText.textContent = `${runtime.activePingMs} ms`;
     } else {
       pingText.textContent = "Tap to ping!";
@@ -307,8 +329,52 @@
   }
 
   // --- TAB 1: HOME (Matches Main Page.png) ---
+  function buildUnreachableBannerHtml() {
+    if (!runtime.connected || runtime.healthState !== "unreachable") return "";
+    const detail = runtime.healthMessage || (runtime.activeNodeName
+      ? `"${runtime.activeNodeName}" is not responding through the tunnel`
+      : "Active server is not responding");
+    return `
+      <div class="unreachable-banner">
+        <div class="unreachable-banner-text">
+          <span class="unreachable-banner-title">Server unreachable</span>
+          <span class="unreachable-banner-sub">${esc(detail)}</span>
+        </div>
+        <button class="btn-retry-now js-retry-tunnel" type="button">Retry Now</button>
+      </div>
+    `;
+  }
+
+  function bindRetryTunnelButtons() {
+    document.querySelectorAll(".js-retry-tunnel").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Checking...";
+        try {
+          const res = await callHost("retryNow");
+          if (res.state) appState = res.state;
+          if (res.runtime) runtime = res.runtime;
+          renderAll();
+          if (res.recovered) {
+            showToast(`Connection restored (${res.latencyMs} ms)`);
+          }
+        } catch (err) {
+          showToast(err.message, 3200, "warn");
+          btn.disabled = false;
+          btn.textContent = "Retry Now";
+        }
+      });
+    });
+  }
+
   function buildStatusHtml() {
     if (runtime.connected) {
+      if (runtime.healthState === "unreachable") {
+        return `Status: <span class="status-unreachable-text">Server unreachable</span>`;
+      }
+      if (runtime.healthState === "degraded") {
+        return `Status: <span class="status-degraded-text">Checking connection…</span>`;
+      }
       const flag = runtime.countryFlag || "\u{1F310}";
       return `Status: ${esc(maskHostForHome(runtime.activeAddress))} <span class="flag-emoji">${esc(flag)}</span>`;
     }
@@ -317,17 +383,14 @@
   }
 
   function renderHomeHtml() {
-    const selectedNode = appState.nodes.find((n) => n.id === appState.settings.selectedNodeId) || appState.nodes[0];
-    const statusText = runtime.connected
-      ? `Status: ${esc(maskHostForHome(runtime.activeAddress))} ${esc(runtime.countryFlag || "🌐")}`
-      : selectedNode
-        ? `Ready: ${esc(selectedNode.remarks)}`
-        : "Status: Disconnected";
-
     const modeBadge = appState.settings.tunnelMode === "tun" ? "TUN VPN" : (appState.settings.tunnelMode === "proxy_only" ? "Local Proxy" : "");
+    const statusSub = runtime.connected && runtime.healthState === "unreachable" && runtime.activeNodeName
+      ? `<span class="row-sub">${esc(runtime.activeNodeName)} (${esc(maskHostForHome(runtime.activeAddress))})</span>`
+      : "";
 
     return `
       <h1 class="page-hero-title">V2Ray Client</h1>
+      ${buildUnreachableBannerHtml()}
 
       <div class="card-group">
         <div class="card-row">
@@ -361,6 +424,7 @@
           <span class="row-icon">${Icons.globe}</span>
           <div class="row-main">
             <span id="homeStatusText" class="row-title">${buildStatusHtml()}</span>
+            ${statusSub}
           </div>
           ${modeBadge ? `<div class="row-right"><span class="rate-pill">${esc(modeBadge)}</span></div>` : ""}
         </div>
@@ -418,6 +482,7 @@
   }
 
   function bindHomeEvents() {
+    bindRetryTunnelButtons();
     document.getElementById("rowStatusIp")?.addEventListener("click", () => {
       if (runtime.connected) {
         revealIpTemp = !revealIpTemp;
@@ -549,6 +614,7 @@
       </div>
 
       <h1 class="page-hero-title">Configs</h1>
+      ${buildUnreachableBannerHtml()}
 
       <div class="configs-subbar">
         <button id="btnCycleSort" class="sort-btn" type="button">
@@ -611,6 +677,7 @@
   }
 
   function bindConfigsEvents() {
+    bindRetryTunnelButtons();
     document.getElementById("btnQrMenu")?.addEventListener("click", openQrSheet);
     document.getElementById("btnAddMenu")?.addEventListener("click", openAddMenuSheet);
     document.getElementById("btnManageGroups")?.addEventListener("click", openGroupBulkSheet);
@@ -999,6 +1066,15 @@
         return `
           ${renderSubPageHeader("Speed Test Settings")}
           <div class="form-stack">
+            <div class="card-group">
+              <div class="card-row no-icon">
+                <div class="row-main">
+                  <span class="row-title">Auto-Failover &amp; Reconnect</span>
+                  <span class="row-sub">Switch to next-best server or reconnect on repeated failures</span>
+                </div>
+                <label class="switch"><input data-sbool="autoFailover" type="checkbox" ${s.autoFailover !== false ? "checked" : ""}/><span class="switch-slider"></span></label>
+              </div>
+            </div>
             <div class="field-group">
               <label class="field-label">Ping Method</label>
               <select id="selPingMode" class="select">
@@ -1007,12 +1083,18 @@
               </select>
             </div>
             <div class="field-group">
-              <label class="field-label">Latency Test URL</label>
+              <label class="field-label">Latency &amp; Watchdog Test URL</label>
               <input id="inpPingUrl" class="input" type="text" value="${esc(s.pingTestUrl)}" />
             </div>
-            <div class="field-group">
-              <label class="field-label">Timeout (ms)</label>
-              <input id="inpPingTimeout" class="input" type="number" min="1000" max="15000" value="${s.pingTimeoutMs}" />
+            <div class="grid-2">
+              <div class="field-group">
+                <label class="field-label">Timeout (ms)</label>
+                <input id="inpPingTimeout" class="input" type="number" min="1000" max="15000" value="${s.pingTimeoutMs}" />
+              </div>
+              <div class="field-group">
+                <label class="field-label">Watchdog Interval (15-60s)</label>
+                <input id="inpHealthInterval" class="input" type="number" min="15" max="60" value="${s.healthCheckIntervalSec || 20}" />
+              </div>
             </div>
             <button id="btnSaveSubSettings" class="btn btn-primary" type="button">Save Speed Test Settings</button>
           </div>
@@ -1145,6 +1227,7 @@
         s.pingMode = document.getElementById("selPingMode").value;
         s.pingTestUrl = document.getElementById("inpPingUrl").value.trim();
         s.pingTimeoutMs = parseInt(document.getElementById("inpPingTimeout").value, 10) || 4000;
+        s.healthCheckIntervalSec = Math.min(60, Math.max(15, parseInt(document.getElementById("inpHealthInterval").value, 10) || 20));
       } else if (sub === "advanced") {
         s.logLevel = document.getElementById("selLogLevel").value;
       }
@@ -1745,10 +1828,10 @@
         pingText.textContent = `${res.latencyMs} ms`;
         showToast(`Server latency: ${res.latencyMs} ms`);
       } else {
-        pingText.textContent = "Timeout";
-        showToast("Ping timed out.");
+        pingText.textContent = runtime.connected ? "Unreachable" : "Timeout";
+        showToast(runtime.connected ? "Server unreachable through tunnel." : "Ping timed out.", 3200, "warn");
       }
-      if (currentTab === "configs") renderViewport();
+      renderAll();
     } catch (err) {
       pingText.textContent = "Tap to ping!";
       showToast(err.message);
@@ -1800,6 +1883,12 @@
         runtime.countryFlag = sel.countryFlag || "🌐";
       }
       return { state: appState, runtime, ok: true };
+    }
+    if (action === "retryNow") {
+      runtime.healthState = "healthy";
+      runtime.healthMessage = "";
+      runtime.activePingMs = 92;
+      return { recovered: true, latencyMs: 92, state: appState, runtime };
     }
     if (action === "pingActive") {
       return { latencyMs: 96, state: appState, runtime: { ...runtime, activePingMs: 96 } };

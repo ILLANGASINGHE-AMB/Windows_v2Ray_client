@@ -17,6 +17,7 @@ public sealed class TunnelEngine : IDisposable
     private CancellationTokenSource? _telemetryCts;
     private ProxyNode? _activeNode;
     private string _activeTunnelMode = "system_proxy";
+    private volatile bool _stoppingIntentionally;
 
     public bool IsConnected => _coreProcess is { HasExited: false } && _activeNode != null;
     public bool IsConnecting { get; private set; }
@@ -27,12 +28,18 @@ public sealed class TunnelEngine : IDisposable
     public long UploadSpeedBps { get; private set; }
     public long DownloadSpeedBps { get; private set; }
     public int? ActivePingMs { get; private set; }
+    public string HealthState { get; private set; } = "idle"; // idle, checking, healthy, degraded, unreachable
+    public int ConsecutiveFailures { get; private set; }
+    public string HealthMessage { get; private set; } = "";
     public string CoreVersion { get; set; } = "1.14.7";
     public bool CoreReady { get; set; }
     public string LastError { get; private set; } = "";
 
     public event Action? StateChanged;
     public event Action<ProxyNode>? NodeGeoResolved;
+    public event Action<ProxyNode, int>? TunnelHealthFailed;
+    public event Action<ProxyNode, int>? TunnelHealthRestored;
+    public event Action<ProxyNode>? UnexpectedCoreExit;
 
     private async Task ResolveCountryAsync(ProxyNode node, int mixedPort, CancellationToken ct)
     {
@@ -79,16 +86,20 @@ public sealed class TunnelEngine : IDisposable
         while (_logs.Count > MaxLogLines && _logs.TryDequeue(out _)) { }
     }
 
-    public async Task<(bool Ok, bool NeedsAdmin, string Error)> StartAsync(ProxyNode node, AppSettings settings)
+    public async Task<(bool Ok, bool NeedsAdmin, string Error)> StartAsync(
+        ProxyNode node,
+        AppSettings settings,
+        bool preserveUnreachableState = false)
     {
         await _lifecycleLock.WaitAsync();
         try
         {
-            IsConnecting = true;
+            IsConnecting = !preserveUnreachableState;
             LastError = "";
             StateChanged?.Invoke();
 
             await StopInternalAsync();
+            _stoppingIntentionally = false;
 
             if (string.Equals(settings.TunnelMode, "tun", StringComparison.OrdinalIgnoreCase) &&
                 !WindowsSystemHelper.IsAdministrator())
@@ -162,12 +173,20 @@ public sealed class TunnelEngine : IDisposable
             {
                 if (_coreProcess == proc)
                 {
+                    var crashedNode = _activeNode;
+                    var unexpected = !_stoppingIntentionally;
                     WindowsSystemHelper.DisableSystemProxy();
                     _activeNode = null;
                     UploadSpeedBps = 0;
                     DownloadSpeedBps = 0;
+                    HealthState = unexpected ? "unreachable" : "idle";
+                    HealthMessage = unexpected ? "Tunnel process stopped unexpectedly" : "";
                     AppendLog("sing-box core exited.");
                     StateChanged?.Invoke();
+                    if (unexpected && crashedNode != null)
+                    {
+                        _ = Task.Run(() => UnexpectedCoreExit?.Invoke(crashedNode));
+                    }
                 }
             };
 
@@ -195,7 +214,10 @@ public sealed class TunnelEngine : IDisposable
             _coreProcess = proc;
             _activeNode = node;
             _activeTunnelMode = settings.TunnelMode;
-            ActivePingMs = node.LatencyMs;
+            ActivePingMs = preserveUnreachableState ? -1 : null;
+            HealthState = preserveUnreachableState ? "unreachable" : "checking";
+            ConsecutiveFailures = preserveUnreachableState ? Math.Max(2, ConsecutiveFailures) : 0;
+            HealthMessage = preserveUnreachableState ? "Server unreachable — retrying automatically" : "";
             UploadBytes = 0;
             DownloadBytes = 0;
             UploadSpeedBps = 0;
@@ -218,7 +240,7 @@ public sealed class TunnelEngine : IDisposable
                 AppendLog($"Local Mixed Proxy listening on 127.0.0.1:{settings.MixedPort}");
             }
 
-            StartTelemetryLoop(settings.ClashApiPort);
+            StartTelemetryLoop(node, settings);
             if (_telemetryCts != null)
             {
                 var geoToken = _telemetryCts.Token;
@@ -259,11 +281,33 @@ public sealed class TunnelEngine : IDisposable
     public void UpdateActivePing(int? ms)
     {
         ActivePingMs = ms;
+        if (IsConnected && ms.HasValue)
+        {
+            if (ms.Value > 0)
+            {
+                ConsecutiveFailures = 0;
+                HealthState = "healthy";
+                HealthMessage = "";
+            }
+            else
+            {
+                ConsecutiveFailures = Math.Max(2, ConsecutiveFailures + 1);
+                HealthState = "unreachable";
+                HealthMessage = "Server unreachable";
+            }
+        }
+        StateChanged?.Invoke();
+    }
+
+    public void SetHealthMessage(string message)
+    {
+        HealthMessage = message;
         StateChanged?.Invoke();
     }
 
     private async Task StopInternalAsync()
     {
+        _stoppingIntentionally = true;
         try
         {
             _telemetryCts?.Cancel();
@@ -283,6 +327,10 @@ public sealed class TunnelEngine : IDisposable
         UploadSpeedBps = 0;
         DownloadSpeedBps = 0;
         CoreMemoryMb = 0;
+        ActivePingMs = null;
+        HealthState = "idle";
+        ConsecutiveFailures = 0;
+        HealthMessage = "";
 
         if (proc != null)
         {
@@ -304,13 +352,93 @@ public sealed class TunnelEngine : IDisposable
         }
     }
 
-    private void StartTelemetryLoop(int clashPort)
+    private void StartTelemetryLoop(ProxyNode node, AppSettings settings)
     {
         _telemetryCts = new CancellationTokenSource();
         var ct = _telemetryCts.Token;
 
-        _ = Task.Run(() => StreamTrafficLoopAsync(clashPort, ct), ct);
-        _ = Task.Run(() => StreamMemoryLoopAsync(clashPort, ct), ct);
+        _ = Task.Run(() => StreamTrafficLoopAsync(settings.ClashApiPort, ct), ct);
+        _ = Task.Run(() => StreamMemoryLoopAsync(settings.ClashApiPort, ct), ct);
+        _ = Task.Run(() => RunHealthWatchdogLoopAsync(node, settings, ct), ct);
+    }
+
+    private async Task RunHealthWatchdogLoopAsync(ProxyNode node, AppSettings settings, CancellationToken ct)
+    {
+        bool firstCheck = true;
+        while (!ct.IsCancellationRequested && IsConnected && ReferenceEquals(_activeNode, node))
+        {
+            try
+            {
+                int delayMs = firstCheck
+                    ? 1800
+                    : (HealthState == "degraded"
+                        ? 5000
+                        : Math.Clamp(settings.HealthCheckIntervalSec, 15, 60) * 1000);
+                firstCheck = false;
+
+                await Task.Delay(delayMs, ct);
+                if (ct.IsCancellationRequested || !IsConnected || !ReferenceEquals(_activeNode, node))
+                    break;
+
+                var ms = await SubscriptionAndPingService.ProbeTunnelHealthAsync(settings, ct);
+                if (ct.IsCancellationRequested || !IsConnected || !ReferenceEquals(_activeNode, node))
+                    break;
+
+                if (ms > 0)
+                {
+                    bool wasUnreachable = HealthState == "unreachable";
+                    ConsecutiveFailures = 0;
+                    HealthState = "healthy";
+                    HealthMessage = "";
+                    ActivePingMs = ms;
+                    node.LatencyMs = ms;
+
+                    if (!node.GeoVerified)
+                    {
+                        _ = Task.Run(() => ResolveCountryAsync(node, settings.MixedPort, ct), ct);
+                    }
+
+                    StateChanged?.Invoke();
+
+                    if (wasUnreachable)
+                    {
+                        AppendLog($"Tunnel connectivity restored to '{node.Remarks}' ({ms} ms).");
+                        _ = Task.Run(() => TunnelHealthRestored?.Invoke(node, ms));
+                    }
+                }
+                else
+                {
+                    ConsecutiveFailures++;
+                    AppendLog($"Health check #{ConsecutiveFailures} failed on '{node.Remarks}'.");
+
+                    if (ConsecutiveFailures == 1 && HealthState != "unreachable")
+                    {
+                        HealthState = "degraded";
+                        StateChanged?.Invoke();
+                    }
+                    else
+                    {
+                        node.LatencyMs = -1;
+                        ActivePingMs = -1;
+                        HealthState = "unreachable";
+                        if (string.IsNullOrWhiteSpace(HealthMessage))
+                            HealthMessage = "Server unreachable";
+                        StateChanged?.Invoke();
+
+                        var failuresSnap = ConsecutiveFailures;
+                        _ = Task.Run(() => TunnelHealthFailed?.Invoke(node, failuresSnap));
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+                await Task.Delay(3000, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
     }
 
     private async Task StreamTrafficLoopAsync(int clashPort, CancellationToken ct)
@@ -412,6 +540,9 @@ public sealed class TunnelEngine : IDisposable
             UploadSpeedBps = UploadSpeedBps,
             DownloadSpeedBps = DownloadSpeedBps,
             ActivePingMs = ActivePingMs,
+            HealthState = HealthState,
+            ConsecutiveFailures = ConsecutiveFailures,
+            HealthMessage = HealthMessage,
             CoreVersion = CoreVersion,
             CoreReady = CoreReady,
             IsAdmin = WindowsSystemHelper.IsAdministrator(),

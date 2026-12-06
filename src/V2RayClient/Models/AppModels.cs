@@ -110,10 +110,12 @@ public sealed class AppSettings
     public bool SendHwidHeader { get; set; } = true;
     public string SubUserAgent { get; set; } = "V2RayClient/1.0 (Windows; sing-box)";
 
-    // Speed Test Settings
+    // Speed Test & Watchdog Settings
     public string PingMode { get; set; } = "auto"; // auto, tcp, url
     public string PingTestUrl { get; set; } = "https://cp.cloudflare.com/generate_204";
     public int PingTimeoutMs { get; set; } = 4000;
+    public bool AutoFailover { get; set; } = true;
+    public int HealthCheckIntervalSec { get; set; } = 20;
 
     // Advanced Settings
     public bool EnableMux { get; set; } = false;
@@ -152,6 +154,9 @@ public sealed class RuntimeStatusDto
     public long UploadSpeedBps { get; set; }
     public long DownloadSpeedBps { get; set; }
     public int? ActivePingMs { get; set; }
+    public string HealthState { get; set; } = "idle"; // idle, checking, healthy, degraded, unreachable
+    public int ConsecutiveFailures { get; set; }
+    public string HealthMessage { get; set; } = "";
     public string CoreVersion { get; set; } = "";
     public bool CoreReady { get; set; }
     public bool IsAdmin { get; set; }
