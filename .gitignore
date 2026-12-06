@@ -25,7 +25,3 @@ Thumbs.db
 Desktop.ini
 *.tmp
 *.log
-
-# Local screenshots
-*.jpeg
-*.jpg

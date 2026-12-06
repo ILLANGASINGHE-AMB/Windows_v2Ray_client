@@ -21,6 +21,18 @@ It embeds the official `sing-box` core directly inside the executable, manages t
 
 ---
 
+## Screenshots
+
+| Home | Configs | Settings |
+| :---: | :---: | :---: |
+| ![Home](./screenshots/home.jpeg) | ![Configs](./screenshots/configs.jpeg) | ![Settings](./screenshots/settings.jpeg) |
+
+| Add Config | QR Scan & Quick Import |
+| :---: | :---: |
+| ![Add Config](./screenshots/add-config.jpeg) | ![QR Scan](./screenshots/qr-scan.jpeg) |
+
+---
+
 ## Quick Start (End Users)
 
 1. Download **[`dist/V2RayClient.exe`](./dist/V2RayClient.exe)** onto any Windows 10 or Windows 11 (64-bit) PC.
@@ -36,10 +48,11 @@ It embeds the official `sing-box` core directly inside the executable, manages t
 
 ### One-Tap Connection & Telemetry (`Home`)
 - **Live Core Metrics:** Real-time memory usage (`MB`), cumulative upload/download bytes, and live transfer speeds streamed over the local Clash WebSocket API.
-- **Privacy IP Masking:** Masks active server IPs on screen (`56.1****1.32 🇸🇬`) with click-to-reveal toggle.
-- **Tunnel Health Watchdog & Auto-Failover:** Probes live tunnel connectivity every 15–30 seconds (default 20s), surfaces a clear **Server unreachable** alert state when traffic stops flowing, and automatically switches to the next-best reachable server (or reconnects) with tray and in-app notifications.
+- **Real Exit Country Flag & IP Masking:** Detects the live tunnel's exit country via geo-IP lookup (`ipwho.is` / `ip-api.com` with direct-IP fallback), renders crisp flags on Windows via an embedded Twemoji flag font, and masks active server IPs on screen (`56.1****1.32 🇸🇬`) with click-to-reveal toggle.
+- **Tunnel Health Watchdog & Auto-Failover:** Runs an initial reachability probe ~1.8s after connecting, then tests live end-to-end tunnel traffic every **20 seconds** by default (configurable 15–60s in *Settings → Speed Test Settings*) using dual HTTP `204` endpoints.
+- **Clear Unreachable State & Recovery:** On repeated probe failures, displays a **Server unreachable** banner (with a **Retry Now** button), switches the dock and status row to an amber/red unreachable state, and automatically fails over to the lowest-latency reachable backup server (or reconnects when back online) with in-app and Windows System Tray notifications.
 - **Smart Connect:** Automatically benchmarks servers and connects to the lowest-latency node.
-- **Stop on Sleep:** Listens to Windows power events (`PowerModes.Suspend`) to cleanly disconnect when the PC sleeps.
+- **Sleep & Wake Handling:** Listens to Windows power events (`PowerModes.Suspend` / `PowerModes.Resume`) to disconnect on sleep (when *Stop on sleep* is enabled) and verify/recover tunnel connectivity on wake.
 
 ### Multi-Protocol & Subscription Management (`Configs`)
 - **First-Class VLESS Support:**
@@ -64,6 +77,7 @@ It embeds the official `sing-box` core directly inside the executable, manages t
   3. **Local Proxy Only:** Exposes local Mixed HTTP/SOCKS5 proxy (`127.0.0.1:2080`) without modifying Windows proxy settings.
 - **Crash-Safe Proxy & Process Cleanup:**
   - Attaches `sing-box.exe` to a Windows **Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so the OS kernel guarantees zero orphan proxy processes even if `V2RayClient.exe` is force-killed.
+  - Automatically restarts or fails over if `sing-box.exe` exits unexpectedly during an active session.
   - Restores Windows System Proxy settings automatically on exit, Windows logoff/shutdown, unhandled exceptions, and stale startup recovery.
 - **DNS & Routing Controls:**
   - **DNS Modes:** `DoU` (UDP), `DoH` (HTTPS), `DoT` (TLS), and `FakeIP` with Cloudflare, Google, and Quad9 presets.
@@ -72,6 +86,18 @@ It embeds the official `sing-box` core directly inside the executable, manages t
   - Optional **TLS Record Fragment**, **h2mux Multiplexing**, and **Traffic Sniffing**
   - Live scrolling core log viewer and one-click emergency **Reset Windows Proxy** button
   - System Tray (`NotifyIcon`) integration, single-instance window activation, *Always on Top*, and *Launch at Windows Startup*
+
+---
+
+## Resilience & Error Handling
+
+| Scenario | Behavior |
+|---|---|
+| **Invalid config or core startup failure** | Validated with `sing-box check` before launch; displays the exact error toast and logs full output in *Diagnostics*. |
+| **Server unreachable at connect or mid-session** | Detected by the tunnel watchdog (initial probe at ~1.8s, then every 15–60s with a 5s confirmation retry). Marks the server `Timeout`, shows the **Server unreachable** banner & red/amber dock state, and triggers auto-failover if enabled. |
+| **Backup server available** | Pings candidate nodes (with a 90s anti-loop cooldown on recently failed servers), switches automatically to the lowest-latency live server, and sends in-app + Windows System Tray notifications. |
+| **Single server or local network drop** | Re-initializes cleanly without green flickering, keeps the **Server unreachable** state visible with a **Retry Now** button, probes on schedule, and notifies **Connection Restored** as soon as connectivity returns. |
+| **Unexpected core crash / sleep / shutdown** | Auto-recovers from unexpected `sing-box.exe` exits; cleans up Windows System Proxy on app exit, sleep, logoff, shutdown, or stale startup recovery. |
 
 ---
 
@@ -101,11 +127,11 @@ flowchart LR
 │   │   ├── ShareLinkCodec.cs          # URI parser & exporter (VLESS, VMess, Trojan, SS, Hy2, TUIC)
 │   │   ├── SingBoxConfigBuilder.cs    # Validated sing-box 1.14 JSON configuration builder
 │   │   ├── StateStore.cs              # Atomic JSON state persistence
-│   │   ├── SubscriptionAndPingService.cs # HWID subscription fetcher, latency & core updater
-│   │   ├── TunnelEngine.cs            # Process supervisor & Clash WebSocket telemetry client
+│   │   ├── SubscriptionAndPingService.cs # HWID subscription fetcher, geo-IP lookup & tunnel health probes
+│   │   ├── TunnelEngine.cs            # Process supervisor, health watchdog & Clash WebSocket telemetry
 │   │   └── WindowsSystemHelper.cs     # WinInet registry proxy, JobObject, UAC & DWM APIs
-│   ├── UI/                            # Embedded dark UI (index.html, styles.css, app.js)
-│   ├── MainForm.cs                    # WinForms + WebView2 host, RPC router & System Tray
+│   ├── UI/                            # Embedded dark UI (index.html, styles.css, app.js, TwemojiCountryFlags.woff2)
+│   ├── MainForm.cs                    # WinForms + WebView2 host, RPC router, failover coordinator & System Tray
 │   ├── Program.cs                     # Single-instance mutex & entrypoint
 │   ├── app.manifest                   # Windows 10/11 compatibility & asInvoker manifest
 │   └── V2RayClient.csproj             # Self-contained single-file publish configuration
