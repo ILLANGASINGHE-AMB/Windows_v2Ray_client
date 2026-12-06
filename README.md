@@ -137,3 +137,5 @@ Both scripts output the self-contained single-file executable to `dist/V2RayClie
 ## Acknowledgements
 
 - **[SagerNet/sing-box](https://github.com/SagerNet/sing-box):** Universal proxy platform embedded as the tunnel core (GPLv3 — license included inside the extracted core bundle).
+- **[Twemoji](https://github.com/jdecked/twemoji) country flags** (CC-BY 4.0) via [country-flag-emoji-polyfill](https://github.com/talkjs/country-flag-emoji-polyfill) (MIT): renders flag emoji correctly on Windows.
+- Server country is detected on connect using the free [ipwho.is](https://ipwho.is) geo-IP service.

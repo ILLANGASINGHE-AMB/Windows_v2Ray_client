@@ -32,6 +32,38 @@ public sealed class TunnelEngine : IDisposable
     public string LastError { get; private set; } = "";
 
     public event Action? StateChanged;
+    public event Action<ProxyNode>? NodeGeoResolved;
+
+    private async Task ResolveCountryAsync(ProxyNode node, int mixedPort, CancellationToken ct)
+    {
+        try
+        {
+            // The tunnel needs a moment to come up, so retry a few times.
+            for (int attempt = 0; attempt < 5 && !ct.IsCancellationRequested; attempt++)
+            {
+                await Task.Delay(attempt == 0 ? 900 : 1800, ct);
+                if (!ReferenceEquals(_activeNode, node)) return;
+
+                var code = await SubscriptionAndPingService.ResolveCountryCodeAsync(node.Address, mixedPort, ct);
+                if (code == null) continue;
+                if (!ReferenceEquals(_activeNode, node)) return;
+
+                node.CountryFlag = ShareLinkCodec.FlagFromCountryCode(code);
+                node.GeoVerified = true;
+                AppendLog($"Server country detected: {code}");
+                NodeGeoResolved?.Invoke(node);
+                StateChanged?.Invoke();
+                return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+            // Flag detection is best-effort
+        }
+    }
 
     public IReadOnlyList<string> GetLogs() => _logs.ToArray();
 
@@ -187,6 +219,11 @@ public sealed class TunnelEngine : IDisposable
             }
 
             StartTelemetryLoop(settings.ClashApiPort);
+            if (_telemetryCts != null)
+            {
+                var geoToken = _telemetryCts.Token;
+                _ = Task.Run(() => ResolveCountryAsync(node, settings.MixedPort, geoToken), geoToken);
+            }
             IsConnecting = false;
             StateChanged?.Invoke();
             return (true, false, "");

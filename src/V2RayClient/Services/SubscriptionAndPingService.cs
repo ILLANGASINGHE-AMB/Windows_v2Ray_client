@@ -165,6 +165,61 @@ public static class SubscriptionAndPingService
         return (true, latestVer, $"Updated core to sing-box {latestVer}!");
     }
 
+    /// <summary>
+    /// Detects the country of the connected server. Asks public geo-IP services through the live
+    /// tunnel first (gives the real exit location, even behind CDNs), then falls back to a direct
+    /// lookup of the server's own IP. Returns an ISO alpha-2 code, or null if undetermined.
+    /// </summary>
+    public static async Task<string?> ResolveCountryCodeAsync(string serverAddress, int mixedPort, CancellationToken ct = default)
+    {
+        var viaProxy = await QueryCountryAsync("https://ipwho.is/", "country_code", mixedPort, ct)
+                       ?? await QueryCountryAsync("http://ip-api.com/json/?fields=status,countryCode", "countryCode", mixedPort, ct);
+        if (viaProxy != null)
+            return viaProxy;
+
+        try
+        {
+            var ip = System.Net.IPAddress.TryParse(serverAddress.Trim(), out var parsed)
+                ? parsed
+                : (await Dns.GetHostAddressesAsync(serverAddress.Trim(), ct)).FirstOrDefault();
+            if (ip != null)
+                return await QueryCountryAsync($"https://ipwho.is/{ip}", "country_code", null, ct);
+        }
+        catch
+        {
+            // Undetermined
+        }
+        return null;
+    }
+
+    private static async Task<string?> QueryCountryAsync(string url, string field, int? mixedPort, CancellationToken ct)
+    {
+        try
+        {
+            using var handler = new SocketsHttpHandler
+            {
+                UseProxy = mixedPort.HasValue,
+                Proxy = mixedPort.HasValue ? new WebProxy($"http://127.0.0.1:{mixedPort.Value}") : null,
+                ConnectTimeout = TimeSpan.FromSeconds(5)
+            };
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+            client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "V2RayClient/1.0");
+            var json = await client.GetStringAsync(url, ct);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty(field, out var el))
+            {
+                var code = el.GetString();
+                if (!string.IsNullOrWhiteSpace(code) && code.Trim().Length == 2)
+                    return code.Trim().ToUpperInvariant();
+            }
+        }
+        catch
+        {
+            // Try next provider
+        }
+        return null;
+    }
+
     private static async Task<int> MeasureViaLocalProxyAsync(int mixedPort, string testUrl, int timeoutMs, CancellationToken ct)
     {
         try

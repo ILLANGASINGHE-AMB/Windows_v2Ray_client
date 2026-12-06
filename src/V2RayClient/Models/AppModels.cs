@@ -43,6 +43,7 @@ public sealed class ProxyNode
     public string RawUri { get; set; } = "";
     public int? LatencyMs { get; set; }
     public string CountryFlag { get; set; } = "";
+    public bool GeoVerified { get; set; }
 
     [JsonIgnore]
     public string ProtocolBadge => Protocol.ToUpperInvariant() switch

@@ -1,3 +1,11 @@
+/* Windows has no flag emoji glyphs; this font renders them as real flags */
+@font-face {
+  font-family: "Twemoji Country Flags";
+  src: url("TwemojiCountryFlags.woff2") format("woff2");
+  unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E007F;
+  font-display: swap;
+}
+
 :root {
   --bg-main: #18181a;
   --bg-card: #252528;
@@ -38,7 +46,7 @@ html, body {
   overflow: hidden;
   background: var(--bg-main);
   color: var(--text-primary);
-  font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Segoe UI Emoji", sans-serif;
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
@@ -127,8 +135,8 @@ html, body {
 .card-row {
   display: flex;
   align-items: center;
-  min-height: 52px;
-  padding: 11px 16px;
+  min-height: 50px;
+  padding: 9px 16px;
   position: relative;
   gap: 13px;
 }
@@ -775,6 +783,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
 }
 
 .field-label {
@@ -785,19 +794,41 @@ html, body {
 
 .input, .select, .textarea {
   width: 100%;
+  min-width: 0;
+  height: 38px;
   background: #1c1c1f;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 10px;
   color: var(--text-primary);
-  padding: 9px 11px;
-  font-size: 13.5px;
+  padding: 0 11px;
+  font-size: 13px;
   font-family: inherit;
   outline: none;
+  text-overflow: ellipsis;
+}
+.input::placeholder, .textarea::placeholder {
+  color: #6e6e75;
+  opacity: 1;
+}
+.select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5l5-5' fill='none' stroke='%2398989f' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+}
+.select option {
+  background: #252529;
+  color: #f5f5f7;
 }
 .input:focus, .select:focus, .textarea:focus {
   border-color: var(--accent-blue);
 }
 .textarea {
+  height: auto;
+  padding: 9px 11px;
   min-height: 82px;
   resize: vertical;
   font-family: "Cascadia Mono", Consolas, monospace;
@@ -806,8 +837,12 @@ html, body {
 
 .grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  align-items: end;
+}
+.grid-2.hidden, .field-group.hidden {
+  display: none;
 }
 
 .btn {
@@ -887,13 +922,25 @@ html, body {
 .modal-dialog {
   width: 100%;
   max-width: 390px;
-  max-height: 86vh;
+  max-height: 88vh;
   overflow-y: auto;
+  overflow-x: hidden;
   background: #252529;
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 18px;
   padding: 18px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+.modal-dialog::-webkit-scrollbar {
+  width: 6px;
+}
+.modal-dialog::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 18px 0;
+}
+.modal-dialog::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
 }
 .modal-header {
   display: flex;
@@ -997,6 +1044,13 @@ html, body {
 }
 .toast.hidden {
   display: none;
+}
+
+.flag-emoji {
+  font-family: "Twemoji Country Flags", "Segoe UI Emoji", sans-serif;
+  font-size: 1.1em;
+  vertical-align: -1px;
+  margin-left: 2px;
 }
 
 .spin {

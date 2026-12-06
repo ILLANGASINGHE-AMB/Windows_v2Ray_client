@@ -278,7 +278,9 @@
     const upRateEl = document.getElementById("homeUpRate");
     const downRateEl = document.getElementById("homeDownRate");
 
-    if (memEl) memEl.textContent = `Memory Usage: ${(runtime.memoryMb || 22.5).toFixed(1)} MB`;
+    if (memEl) memEl.textContent = `Memory: ${(runtime.memoryMb || 22.5).toFixed(1)} MB`;
+    const statusEl = document.getElementById("homeStatusText");
+    if (statusEl) statusEl.innerHTML = buildStatusHtml();
     if (upEl) upEl.textContent = `Upload: ${formatBytes(runtime.uploadBytes)}`;
     if (downEl) downEl.textContent = `Download: ${formatBytes(runtime.downloadBytes)}`;
     if (upRateEl) upRateEl.textContent = runtime.connected ? formatSpeed(runtime.uploadSpeedBps) : "";
@@ -305,6 +307,15 @@
   }
 
   // --- TAB 1: HOME (Matches Main Page.png) ---
+  function buildStatusHtml() {
+    if (runtime.connected) {
+      const flag = runtime.countryFlag || "\u{1F310}";
+      return `Status: ${esc(maskHostForHome(runtime.activeAddress))} <span class="flag-emoji">${esc(flag)}</span>`;
+    }
+    const sel = appState.nodes.find((n) => n.id === appState.settings.selectedNodeId) || appState.nodes[0];
+    return sel ? `Ready: ${esc(sel.remarks)}` : "Status: Disconnected";
+  }
+
   function renderHomeHtml() {
     const selectedNode = appState.nodes.find((n) => n.id === appState.settings.selectedNodeId) || appState.nodes[0];
     const statusText = runtime.connected
@@ -322,7 +333,7 @@
         <div class="card-row">
           <span class="row-icon">${Icons.monitor}</span>
           <div class="row-main">
-            <span id="homeMemText" class="row-title">Memory Usage: ${(runtime.memoryMb || 22.5).toFixed(1)} MB</span>
+            <span id="homeMemText" class="row-title">Memory: ${(runtime.memoryMb || 22.5).toFixed(1)} MB</span>
           </div>
           <div class="row-right">
             <button id="btnUpdateCore" class="btn-update-pill" type="button">UPDATE</button>
@@ -352,7 +363,7 @@
         <div id="rowStatusIp" class="card-row clickable" title="Click to toggle IP visibility">
           <span class="row-icon">${Icons.globe}</span>
           <div class="row-main">
-            <span class="row-title">${statusText}</span>
+            <span id="homeStatusText" class="row-title">${buildStatusHtml()}</span>
           </div>
           ${modeBadge ? `<div class="row-right"><span class="rate-pill">${esc(modeBadge)}</span></div>` : ""}
         </div>
@@ -1474,7 +1485,7 @@
 
         <div class="field-group">
           <label class="field-label">UUID / Password</label>
-          <input id="edSecret" class="input" type="text" value="${esc(n.uuid || n.password)}" placeholder="UUID for VLESS/VMess, Password for Trojan/SS/Hy2" />
+          <input id="edSecret" class="input" type="text" value="${esc(n.uuid || n.password)}" placeholder="UUID or password" />
         </div>
 
         <div class="grid-2">
@@ -1488,8 +1499,7 @@
               <option value="http" ${n.network === "http" ? "selected" : ""}>HTTP/2</option>
             </select>
           </div>
-          <div class="field-group">
-            <label class="field-label">Flow (VLESS)</label>
+          <div class="field-group" id="edFlowWrap">
             <select id="edFlow" class="select">
               <option value="" ${!n.flow ? "selected" : ""}>None</option>
               <option value="xtls-rprx-vision" ${n.flow === "xtls-rprx-vision" ? "selected" : ""}>xtls-rprx-vision</option>
@@ -1534,7 +1544,7 @@
           <input id="edPath" class="input" type="text" value="${esc(n.path)}" placeholder="/ or serviceName" />
         </div>
 
-        <div class="grid-2">
+        <div class="grid-2" id="edRealityWrap">
           <div class="field-group">
             <label class="field-label">REALITY Public Key (pbk)</label>
             <input id="edPbk" class="input" type="text" value="${esc(n.publicKey)}" />
@@ -1551,6 +1561,16 @@
         </div>
       </div>
     `);
+
+    const syncEditorVisibility = () => {
+      const proto = document.getElementById("edProto").value;
+      const sec = document.getElementById("edSec").value;
+      document.getElementById("edFlowWrap").classList.toggle("hidden", proto !== "vless");
+      document.getElementById("edRealityWrap").classList.toggle("hidden", !(proto === "vless" && sec === "reality"));
+    };
+    document.getElementById("edProto")?.addEventListener("change", syncEditorVisibility);
+    document.getElementById("edSec")?.addEventListener("change", syncEditorVisibility);
+    syncEditorVisibility();
 
     document.getElementById("btnDeleteNode")?.addEventListener("click", async () => {
       const res = await callHost("deleteNode", { nodeId: n.id });

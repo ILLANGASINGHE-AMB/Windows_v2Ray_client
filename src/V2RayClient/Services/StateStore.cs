@@ -79,6 +79,11 @@ public sealed class StateStore
         }
 
         Data.Nodes ??= [];
+        foreach (var node in Data.Nodes.Where(n => !n.GeoVerified))
+        {
+            // Drop unverified guesses from older versions; the real flag is detected on connect.
+            node.CountryFlag = ShareLinkCodec.InferCountryFlag(node.Remarks);
+        }
         if (!string.IsNullOrWhiteSpace(Data.Settings.SelectedNodeId) &&
             Data.Nodes.All(n => n.Id != Data.Settings.SelectedNodeId))
         {

@@ -38,7 +38,7 @@ public sealed class MainForm : Form
         _autoConnectOnLaunch = autoConnectOnLaunch;
 
         Text = "V2Ray Client";
-        Size = new Size(436, 780);
+        Size = new Size(436, 820);
         MinimumSize = new Size(390, 680);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(24, 24, 26);
@@ -82,6 +82,7 @@ public sealed class MainForm : Form
         _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
 
         _engine.StateChanged += OnEngineStateChanged;
+        _engine.NodeGeoResolved += _ => _store.Save();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
 
@@ -197,6 +198,7 @@ public sealed class MainForm : Form
             ".js" => "application/javascript; charset=utf-8",
             ".svg" => "image/svg+xml",
             ".png" => "image/png",
+            ".woff2" => "font/woff2",
             ".ico" => "image/x-icon",
             _ => "application/octet-stream"
         };
@@ -388,7 +390,14 @@ public sealed class MainForm : Form
                 if (string.IsNullOrWhiteSpace(incoming.GroupId))
                     incoming.GroupId = "local";
 
-                incoming.CountryFlag = ShareLinkCodec.InferCountryFlag(incoming.Remarks);
+                var inferredFlag = ShareLinkCodec.InferCountryFlag(incoming.Remarks);
+                var previous = _store.Data.Nodes.FirstOrDefault(n => n.Id == incoming.Id);
+                incoming.CountryFlag = inferredFlag != "\U0001F310"
+                    ? inferredFlag
+                    : (previous != null && previous.Address == incoming.Address && previous.GeoVerified
+                        ? previous.CountryFlag
+                        : "\U0001F310");
+                incoming.GeoVerified = previous != null && previous.Address == incoming.Address && previous.GeoVerified;
                 incoming.RawUri = ShareLinkCodec.ToShareUri(incoming);
 
                 var idx = _store.Data.Nodes.FindIndex(n => n.Id == incoming.Id);

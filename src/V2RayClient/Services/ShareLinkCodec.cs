@@ -459,37 +459,21 @@ public static class ShareLinkCodec
             }
         }
 
-        var lower = text.ToLowerInvariant();
-        (string[] keys, string flag)[] map =
-        [
-            (["singapore", "sgp", " sg", "_sg", "-sg"], "🇸🇬"),
-            (["india", "indian", "mumbai", "hyderabad", "chennai", " in", "_in"], "🇮🇳"),
-            (["united states", "usa", "us-", "aws", "ashburn", "virginia", "silicon", "los angeles", "dallas", "seattle", "new york"], "🇺🇸"),
-            (["germany", "frankfurt", "de-", "_de"], "🇩🇪"),
-            (["japan", "tokyo", "osaka", "jp-", "_jp"], "🇯🇵"),
-            (["united kingdom", "london", "uk-", "_uk", "gb-"], "🇬🇧"),
-            (["netherlands", "amsterdam", "nl-", "_nl"], "🇳🇱"),
-            (["hong kong", "hk-", "_hk"], "🇭🇰"),
-            (["france", "paris", "fr-", "_fr"], "🇫🇷"),
-            (["canada", "toronto", "ca-", "_ca"], "🇨🇦"),
-            (["australia", "sydney", "au-", "_au"], "🇦🇺"),
-            (["korea", "seoul", "kr-", "_kr"], "🇰🇷"),
-            (["taiwan", "taipei", "tw-", "_tw"], "🇹🇼"),
-            (["uae", "dubai"], "🇦🇪"),
-            (["finland", "helsinki"], "🇫🇮"),
-            (["sweden", "stockholm"], "🇸🇪"),
-            (["switzerland", "zurich"], "🇨🇭"),
-            (["turkey", "istanbul"], "🇹🇷"),
-            (["brazil", "sao paulo"], "🇧🇷")
-        ];
+        // Only trust a flag the server name itself carries; real detection happens by geo lookup on connect.
+        return "\U0001F310";
+    }
 
-        foreach (var (keys, flag) in map)
-        {
-            if (keys.Any(k => lower.Contains(k, StringComparison.Ordinal)))
-                return flag;
-        }
+    /// <summary>Converts an ISO 3166-1 alpha-2 code (e.g. "SG") into its flag emoji.</summary>
+    public static string FlagFromCountryCode(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code) || code.Trim().Length != 2)
+            return "\U0001F310";
 
-        return "🌐";
+        var up = code.Trim().ToUpperInvariant();
+        if (up[0] is < 'A' or > 'Z' || up[1] is < 'A' or > 'Z')
+            return "\U0001F310";
+
+        return char.ConvertFromUtf32(0x1F1E6 + (up[0] - 'A')) + char.ConvertFromUtf32(0x1F1E6 + (up[1] - 'A'));
     }
 
     public static string? TryDecodeBase64(string input)
