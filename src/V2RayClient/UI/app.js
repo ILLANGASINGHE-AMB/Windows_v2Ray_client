@@ -335,9 +335,6 @@
           <div class="row-main">
             <span id="homeMemText" class="row-title">Memory: ${(runtime.memoryMb || 22.5).toFixed(1)} MB</span>
           </div>
-          <div class="row-right">
-            <button id="btnUpdateCore" class="btn-update-pill" type="button">UPDATE</button>
-          </div>
         </div>
 
         <div class="card-row">
@@ -421,18 +418,6 @@
   }
 
   function bindHomeEvents() {
-    document.getElementById("btnUpdateCore")?.addEventListener("click", async () => {
-      showToast("Checking sing-box core version...");
-      try {
-        const res = await callHost("checkCoreUpdate");
-        if (res.runtime) runtime = res.runtime;
-        showToast(res.message || "Core is up to date.");
-        renderViewport();
-      } catch (err) {
-        showToast(err.message);
-      }
-    });
-
     document.getElementById("rowStatusIp")?.addEventListener("click", () => {
       if (runtime.connected) {
         revealIpTemp = !revealIpTemp;
@@ -754,7 +739,7 @@
             <span class="row-title">Language</span>
           </div>
           <div class="row-right">
-            <span style="color:#98989f; font-size:14px;">English ⌄</span>
+            <span style="color:#98989f; font-size:14px;">English</span>
           </div>
         </div>
 

@@ -36,7 +36,6 @@ It embeds the official `sing-box` core directly inside the executable, manages t
 
 ### One-Tap Connection & Telemetry (`Home`)
 - **Live Core Metrics:** Real-time memory usage (`MB`), cumulative upload/download bytes, and live transfer speeds streamed over the local Clash WebSocket API.
-- **One-Click Core Updater (`UPDATE`):** Checks GitHub Releases for newer `sing-box` builds and updates in place when disconnected.
 - **Privacy IP Masking:** Masks active server IPs on screen (`56.1****1.32 🇸🇬`) with click-to-reveal toggle.
 - **Smart Connect:** Automatically benchmarks servers and connects to the lowest-latency node.
 - **Stop on Sleep:** Listens to Windows power events (`PowerModes.Suspend`) to cleanly disconnect when the PC sleeps.

@@ -107,64 +107,6 @@ public static class SubscriptionAndPingService
         await Task.WhenAll(tasks);
     }
 
-    public static async Task<(bool Updated, string Version, string Message)> CheckAndUpdateSingBoxAsync(
-        bool isTunnelRunning,
-        CancellationToken ct = default)
-    {
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "V2RayClient-Updater/1.0");
-
-        var json = await client.GetStringAsync("https://api.github.com/repos/SagerNet/sing-box/releases/latest", ct);
-        using var doc = JsonDocument.Parse(json);
-        var tag = doc.RootElement.GetProperty("tag_name").GetString() ?? "";
-        var latestVer = tag.TrimStart('v');
-
-        var currentManifest = File.Exists(AppPaths.ExtractedManifestFile)
-            ? File.ReadAllText(AppPaths.ExtractedManifestFile)
-            : "";
-
-        if (currentManifest.Contains($"version={latestVer}", StringComparison.OrdinalIgnoreCase))
-        {
-            return (false, latestVer, $"Core is already up to date (sing-box {latestVer}).");
-        }
-
-        if (isTunnelRunning)
-        {
-            return (false, latestVer, $"sing-box {latestVer} is available. Disconnect first, then click UPDATE.");
-        }
-
-        string? downloadUrl = null;
-        foreach (var asset in doc.RootElement.GetProperty("assets").EnumerateArray())
-        {
-            var name = asset.GetProperty("name").GetString() ?? "";
-            if (name.EndsWith("-windows-amd64.zip", StringComparison.OrdinalIgnoreCase) &&
-                !name.Contains("legacy", StringComparison.OrdinalIgnoreCase))
-            {
-                downloadUrl = asset.GetProperty("browser_download_url").GetString();
-                break;
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(downloadUrl))
-            return (false, latestVer, "No compatible Windows x64 asset found in latest release.");
-
-        var zipBytes = await client.GetByteArrayAsync(downloadUrl, ct);
-        using var ms = new MemoryStream(zipBytes);
-        using var archive = new ZipArchive(ms, ZipArchiveMode.Read);
-        foreach (var entry in archive.Entries)
-        {
-            if (string.IsNullOrEmpty(entry.Name)) continue;
-            var dest = Path.Combine(AppPaths.BinDir, entry.Name);
-            var tmp = dest + ".tmp";
-            entry.ExtractToFile(tmp, overwrite: true);
-            File.Move(tmp, dest, overwrite: true);
-        }
-
-        var newSha = AppPaths.ComputeSha256(AppPaths.SingBoxExe);
-        File.WriteAllText(AppPaths.ExtractedManifestFile, $"version={latestVer}\nsha256={newSha}\n");
-        return (true, latestVer, $"Updated core to sing-box {latestVer}!");
-    }
-
     /// <summary>
     /// Detects the country of the connected server. Asks public geo-IP services through the live
     /// tunnel first (gives the real exit location, even behind CDNs), then falls back to a direct

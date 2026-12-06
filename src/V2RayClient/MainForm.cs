@@ -569,13 +569,6 @@ public sealed class MainForm : Form
                 return new { state = _store.Data, runtime = _engine.BuildStatusDto(), ok = true };
             }
 
-            case "checkCoreUpdate":
-            {
-                var (updated, ver, msg) = await SubscriptionAndPingService.CheckAndUpdateSingBoxAsync(_engine.IsConnected);
-                if (updated) _engine.CoreVersion = ver;
-                return new { updated, version = ver, message = msg, runtime = _engine.BuildStatusDto() };
-            }
-
             case "getDiagnostics":
             {
                 var (proxyOn, proxyServer) = WindowsSystemHelper.GetCurrentSystemProxy();
